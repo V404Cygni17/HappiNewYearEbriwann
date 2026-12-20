@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Love Rose</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  #ui {
+    position: fixed; left: 0; right: 0; bottom: 16px;
+    display: flex; gap: 10px; align-items: center; justify-content: center;
+    font: italic 14px Georgia, "Times New Roman", serif; color: #777;
+  }
+  #ui button {
+    font: inherit; font-style: normal; color: #bbb; background: transparent;
+    border: 1px solid #444; border-radius: 999px; padding: 6px 14px; cursor: pointer;
+  }
+  #ui button:hover { color: #fff; border-color: #888; }
+  #ui button:focus-visible { outline: 2px solid #c8102e; outline-offset: 2px; }
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="A rose made of the word Love. Drag to turn it."></canvas>
+<div id="ui">
+  <span>Drag to turn the rose</span>
+  <button id="replay" type="button">Replay</button>
+  <button id="tilt" type="button" hidden>Tilt: off</button>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var cv = document.getElementById('c');
+  var ctx = cv.getContext('2d', { alpha: false });
+  var W, H, dpr, S;
+
+  var GOLD = 2.399963, TAU = Math.PI * 2;
+  var CY = -1.65;   // world height that sits at the middle of the screen
+  var D = 9;        // camera distance (perspective strength)
+
+  function rand(a, b) { return a + (b - a) * Math.random(); }
+
+  /* ---------- Build the rose out of "Love" particles ---------- */
+  var Q = Math.min(screen.width, screen.height) < 700 ? 0.75 : 1;  // fewer words on phones
+  var renderScale = 1;                                             // lowered automatically if slow
+
+  // Each colour of "Love" is drawn once, then copied (much faster than redrawing text)
+  var spriteCache = {}, SPF = 26;
+  function getSprite(hue, sat, lit) {
+    var h = Math.round(hue / 8) * 8, s = Math.round(sat / 10) * 10, li = Math.round(lit / 4) * 4;
+    var key = h + '_' + s + '_' + li, hit = spriteCache[key];
+    if (hit) return hit;
+    var cnv = document.createElement('canvas'), g = cnv.getContext('2d');
+    var font = 'italic ' + SPF + 'px Georgia, "Times New Roman", serif';
+    g.font = font;
+    var w = Math.ceil(g.measureText('Love').width) + 6, hh = SPF + 10;
+    cnv.width = w; cnv.height = hh;
+    g.font = font; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = 'hsl(' + h + ',' + s + '%,' + li + '%)';
+    g.fillText('Love', w / 2, hh / 2);
+    hit = { cv: cnv, w: w, h: hh };
+    spriteCache[key] = hit;
+    return hit;
+  }
+
+  var P = [];
+
+  // x,y,z = position   tx,ty,tz = direction the word should read along
+  // t0 = second it appears   hue/sat/lit = colour   sz = size   spread = how far it drifts in from
+  function add(x, y, z, tx, ty, tz, t0, hue, sat, lit, sz, spread) {
+    var o = spread, tl = Math.sqrt(tx * tx + ty * ty + tz * tz) || 1;
+    P.push({
+      x: x, y: y, z: z,
+      tx: tx / tl, ty: ty / tl, tz: tz / tl,
+      t: t0, sz: sz, r: rand(-0.12, 0.12),
+      ox: x * o + rand(-0.25, 0.25) * o,
+      oy: rand(-0.1, 0.35) * o,
+      oz: z * o + rand(-0.25, 0.25) * o,
+      sp: getSprite(hue, sat, lit)
+    });
+  }
+
+  var i, k, l;
+
+  // Flower head: six nested petal cups, inner to outer
+  var L = 6, rl = [], sumR = 0;
+  for (l = 0; l < L; l++) { rl[l] = 0.14 + 0.115 * l; sumR += rl[l]; }
+  for (l = 0; l < L; l++) {
+    var n = Math.round(950 * Q * rl[l] / sumR);
+    var yb = -0.55 + 0.03 * l;       // bottom of this petal layer
+    var yr = 0.5 - 0.085 * l;        // rim of this petal layer
+    var lobes = l < 3 ? 3 : 5;       // petals per layer
+    var ph = l * 1.9;
+    for (k = 0; k < n; k++) {
+      var f = (k + 0.5) / n;
+      var u = Math.pow(f, 0.75);
+      var th = k * GOLD + ph + (l < 2 ? u * 2.2 : 0);
+      var r = rl[l] * (0.3 + 0.7 * Math.pow(u, 0.65));
+      r *= 1 + (0.04 + 0.045 * l) * u * u * u;          // petals flare outward at the rim
+      r *= 1 + 0.1 * Math.cos(lobes * th) * u * u;      // rounded petal lobes
+      var y = yb + (yr - yb) * u + 0.07 * Math.cos(lobes * th) * u * u;
+      var ct = Math.cos(th), st = Math.sin(th);
+      var lit = 30 + 26 * u + (L - 1 - l) * 1.6 + rand(-4, 4);
+      if (u > 0.9) lit += 7;
+      add(r * ct, y, r * st, -st, 0, ct,
+          1.5 + (l / L) * 9 + u * 1.8 + rand(0, 0.6),
+          352 + rand(-6, 6), 82, lit, 1, 0.6);
+    }
+  }
+
+  // Tight spiral at the heart of the bud (appears first)
+  for (k = 0; k < 70; k++) {
+    var f2 = k / 70, th2 = f2 * 16, r2 = 0.13 * Math.pow(f2, 0.6);
+    var c2 = Math.cos(th2), s2 = Math.sin(th2);
+    add(r2 * c2, 0.46 + 0.1 * (1 - f2), r2 * s2, -s2, 0, c2,
+        f2 * 1.5, 350 + rand(-5, 5), 85, 26 + 22 * f2, 0.9, 0.5);
+  }
+
+  // Sepals: small green leaves under the flower
+  for (i = 0; i < 5; i++) {
+    var a = i * TAU / 5 + 0.3, ca = Math.cos(a), sa = Math.sin(a);
+    for (k = 0; k < 9; k++) {
+      var s = (k + 0.5) / 9, w = 0.09 * Math.pow(Math.sin(Math.PI * s), 0.7);
+      for (var m = 0; m < 2; m++) {
+        var v = m ? 0.5 : -0.5, rad = 0.1 + 0.5 * s;
+        add(ca * rad - sa * v * w, -0.52 - 0.32 * s, sa * rad + ca * v * w,
+            ca * 0.5, -0.32, sa * 0.5,
+            12.2 + s * 1.2, 125 + rand(-6, 6), 50, 22 + s * 10 + rand(0, 8), 0.8, 0.3);
+      }
+    }
+  }
+
+  // Stem: a gentle S-curve going down from the flower
+  function stem(t) {
+    return [0.22 * Math.sin(t * 2.6), -0.55 - 3.45 * t, 0.12 * Math.sin(t * 1.9 + 0.5)];
+  }
+  for (k = 0; k < 100; k++) {
+    var t = (k + 0.5) / 100, c = stem(t), cn = stem(t + 0.01);
+    var ang = rand(0, TAU), rr = rand(0, 0.045);
+    add(c[0] + Math.cos(ang) * rr, c[1] + rand(-0.01, 0.01), c[2] + Math.sin(ang) * rr,
+        cn[0] - c[0], cn[1] - c[1], cn[2] - c[2],
+        13 + t * 7 + rand(0, 0.3), 118 + rand(-6, 6), 45, 22 + rand(0, 18), 0.9, 0.3);
+  }
+
+  // Thorns
+  var thornAt = [0.22, 0.36, 0.52, 0.7, 0.84];
+  for (i = 0; i < thornAt.length; i++) {
+    var tt = thornAt[i], cc = stem(tt), ds = (i % 2) ? 1 : -1, phi = rand(0, TAU);
+    for (var j = 0; j < 3; j++) {
+      add(cc[0] + ds * Math.cos(phi) * (0.07 + 0.07 * j), cc[1] + 0.04 * j,
+          cc[2] + ds * Math.sin(phi) * (0.07 + 0.07 * j),
+          ds * Math.cos(phi), 0.5, ds * Math.sin(phi),
+          13 + tt * 7 + 0.5, 100, 40, 40, 0.7, 0.2);
+    }
+  }
+
+  // Leaves
+  function leaf(tt, phi, len, wid, elev, droop) {
+    var c = stem(tt), cp = Math.cos(phi), sp = Math.sin(phi), ce = Math.cos(elev), se = Math.sin(elev);
+    var ax = cp * ce, ay = se, az = sp * ce;   // leaf direction
+    var bx = -sp, bz = cp;                     // sideways direction
+    var ts = 13 + tt * 7 + 1;
+    for (var j = 0; j < 5; j++) {              // little stalk
+      var q = 0.14 * j / 4;
+      add(c[0] + ax * q, c[1] + ay * q, c[2] + az * q, ax, ay, az, ts + j * 0.1, 120, 45, 28, 0.8, 0.2);
+    }
+    var x0 = c[0] + ax * 0.14, y0 = c[1] + ay * 0.14, z0 = c[2] + az * 0.14;
+    var rows = 14;
+    for (var ri = 0; ri < rows; ri++) {
+      var s = (ri + 0.5) / rows;
+      var w = wid * Math.sin(Math.PI * Math.pow(s, 0.75));
+      var cnt = Math.max(1, Math.round(w * 2 / 0.1));
+      for (var mi = 0; mi < cnt; mi++) {
+        var v = cnt === 1 ? 0 : (mi / (cnt - 1)) * 2 - 1;
+        var al = s * len, sd = v * w;
+        var up = 0.35 * v * v * w - droop * s * s * len;
+        add(x0 + ax * al + bx * sd, y0 + ay * al + up, z0 + az * al + bz * sd,
+            ax, ay, az, ts + 0.3 + s * 3 + rand(0, 0.3),
+            122 + rand(-8, 8), 50, (Math.abs(v) < 0.15 ? 44 : 26) + rand(0, 14) + s * 6, 0.85, 0.25);
+      }
+    }
+  }
+  leaf(0.27, 0.15, 1.15, 0.34, 0.55, 0.18);
+  leaf(0.43, 3.30, 1.05, 0.32, 0.50, 0.16);
+  leaf(0.62, 5.30, 0.90, 0.28, 0.55, 0.14);
+
+  /* ---------- Camera, drag and tilt ---------- */
+  var yaw = 0.5, pitch = -0.2, vyaw = 0;
+  var dragging = false, lastX = 0, lastY = 0, lastTouch = 0;
+  var devYaw = 0, devPitch = 0, tYaw = 0, tPitch = 0, tiltOn = false;
+  var start = performance.now();
+
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+
+  cv.addEventListener('pointerdown', function (e) {
+    dragging = true; lastX = e.clientX; lastY = e.clientY; vyaw = 0;
+    cv.setPointerCapture(e.pointerId);
+  });
+  cv.addEventListener('pointermove', function (e) {
+    if (!dragging) return;
+    var dx = e.clientX - lastX, dy = e.clientY - lastY;
+    lastX = e.clientX; lastY = e.clientY;
+    yaw -= dx * 0.008; vyaw = -dx * 0.008;
+    pitch = clamp(pitch - dy * 0.006, -1.2, 0.8);
+    lastTouch = performance.now();
+  });
+  function endDrag() { dragging = false; lastTouch = performance.now(); }
+  cv.addEventListener('pointerup', endDrag);
+  cv.addEventListener('pointercancel', endDrag);
+
+  document.getElementById('replay').addEventListener('click', function () {
+    start = performance.now();
+  });
+
+  var tiltBtn = document.getElementById('tilt');
+  if (window.DeviceOrientationEvent && (('ontouchstart' in window) || navigator.maxTouchPoints > 0)) {
+    tiltBtn.hidden = false;
+  }
+  function onOri(e) {
+    if (e.gamma == null) return;
+    tYaw = clamp(e.gamma, -45, 45) / 45 * 1.1;
+    tPitch = clamp((e.beta || 0) - 45, -35, 35) / 35 * 0.45;
+  }
+  function enableTilt() {
+    tiltOn = true; tiltBtn.textContent = 'Tilt: on';
+    window.addEventListener('deviceorientation', onOri);
+  }
+  function disableTilt() {
+    tiltOn = false; tiltBtn.textContent = 'Tilt: off';
+    window.removeEventListener('deviceorientation', onOri);
+    tYaw = 0; tPitch = 0;
+  }
+  tiltBtn.addEventListener('click', function () {
+    if (tiltOn) { disableTilt(); return; }
+    if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+      DeviceOrientationEvent.requestPermission().then(function (res) {
+        if (res === 'granted') enableTilt();
+      }).catch(function () {});
+    } else {
+      enableTilt();
+    }
+  });
+
+  /* ---------- Drawing ---------- */
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 1.5) * renderScale;
+    W = cv.clientWidth; H = cv.clientHeight;
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    S = Math.min(H * 0.2, W * 0.3);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  var NP = P.length;
+  var SX = new Float32Array(NP), SY = new Float32Array(NP), ZZ = new Float32Array(NP);
+  var KK = new Float32Array(NP), AA = new Float32Array(NP), ANG = new Float32Array(NP);
+  var IDX = new Int32Array(NP), ord = new Int32Array(NP);
+  var lastN = -1, frameNo = 0, lastNow = performance.now(), slowAcc = 0, fcount = 0;
+
+  function byDepth(a, b) { return ZZ[b] - ZZ[a]; }
+
+  function frame(now) {
+    var t = (now - start) / 1000;
+
+    // if the device is slow, quietly lower the resolution
+    var dt = Math.min(now - lastNow, 100); lastNow = now; slowAcc += dt;
+    if (++fcount === 40) {
+      if (slowAcc / 40 > 26 && renderScale > 0.55) { renderScale -= 0.15; resize(); }
+      fcount = 0; slowAcc = 0;
+    }
+
+    if (!dragging) {
+      yaw += vyaw; vyaw *= 0.95;
+      if (now - lastTouch > 2500) yaw += 0.0028;   // slow auto-turn when idle
+    }
+    devYaw += (tYaw - devYaw) * 0.08;
+    devPitch += (tPitch - devPitch) * 0.08;
+
+    var Y = yaw + devYaw, X = pitch + devPitch;
+    var cY = Math.cos(Y), sY = Math.sin(Y), cX = Math.cos(X), sX = Math.sin(X);
+    var n = 0, p, age, e, d, x, y, z, x1, z1, y1, z2, k2;
+
+    for (i = 0; i < NP; i++) {
+      p = P[i];
+      age = t - p.t;
+      if (age <= 0) continue;
+      e = age / 1.6; if (e > 1) e = 1;
+      d = 1 - e; d = d * d * d;                       // words drift in from outside
+      x = p.x + p.ox * d; y = p.y + p.oy * d - CY; z = p.z + p.oz * d;
+      x1 = x * cY + z * sY;  z1 = -x * sY + z * cY;
+      y1 = y * cX - z1 * sX; z2 = y * sX + z1 * cX;
+      k2 = D / (D + z2);
+      SX[n] = W / 2 + x1 * k2 * S;
+      SY[n] = H / 2 - y1 * k2 * S;
+      ZZ[n] = z2; KK[n] = k2; AA[n] = e; IDX[n] = i;
+
+      // angle of the word, following the shape it sits on
+      var dx = p.tx * cY + p.tz * sY;
+      var tz1 = -p.tx * sY + p.tz * cY;
+      var dy = p.ty * cX - tz1 * sX;
+      var ang = Math.atan2(-dy, dx);
+      if (ang > Math.PI / 2) ang -= Math.PI; else if (ang < -Math.PI / 2) ang += Math.PI;
+      ANG[n] = ang * Math.min(1, Math.sqrt(dx * dx + dy * dy) / 0.4) + p.r;
+      n++;
+    }
+
+    var j;
+    if (n !== lastN || (frameNo++ % 3 === 0)) {   // re-sort by depth only every few frames
+      for (j = 0; j < n; j++) ord[j] = j;
+      ord.subarray(0, n).sort(byDepth);           // far words first, near words last
+      lastN = n;
+    }
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+
+    for (j = 0; j < n; j++) {
+      var q = ord[j];
+      p = P[IDX[q]];
+      var al = clamp(0.78 - ZZ[q] * 0.3, 0.25, 1) * AA[q];
+      if (al < 0.03) continue;
+      var sc = S * 0.075 * p.sz * KK[q] / SPF * dpr;
+      var co = Math.cos(ANG[q]) * sc, si = Math.sin(ANG[q]) * sc;
+      ctx.globalAlpha = al;
+      ctx.setTransform(co, si, -si, co, SX[q] * dpr, SY[q] * dpr);
+      ctx.drawImage(p.sp.cv, -p.sp.w / 2, -p.sp.h / 2);
+    }
+    ctx.globalAlpha = 1;
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
